@@ -43,6 +43,46 @@ body, html, #root {
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
 }
 
+.canvas-view-switch {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.canvas-view-switch button {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 5px;
+  color: #9ba9b7;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.canvas-view-switch button[aria-pressed='true'] {
+  color: #d8f6e9;
+  background: rgba(111, 218, 179, 0.15);
+}
+
+.canvas-view-switch button:focus-visible {
+  outline: 2px solid #69d9b5;
+  outline-offset: 2px;
+}
+
+.task-board-shell {
+  position: absolute;
+  inset: 98px 0 0;
+  display: flex;
+  min-height: 0;
+  overflow: auto;
+}
+
 /* Nodes glow states */
 .node-glow-completed {
   box-shadow: 0 0 15px rgba(16, 185, 129, 0.25);
@@ -111,4 +151,9 @@ body, html, #root {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.15);
+}
+
+@media (max-width: 700px) {
+  .canvas-view-switch { position: absolute; top: 76px; left: 20px; z-index: 11; }
+  .task-board-shell { inset-block-start: 146px; }
 }

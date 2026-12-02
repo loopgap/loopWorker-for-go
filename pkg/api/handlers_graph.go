@@ -59,16 +59,39 @@ func (s *APIServer) graphSnapshot(r *http.Request) *graphSnapshot {
 	principal, _ := security.PrincipalFromContext(r.Context())
 	includeAll := principal != nil && principal.HasPermission(security.PermAdmin)
 
-	for _, task := range s.lister.ListTasks(scheduler.TaskFilter{Limit: s.cfg.GraphMaxNodes}) {
+	limit := snapshot.maxNode + 1
+	filter := scheduler.TaskFilter{Limit: limit}
+	var tasks []*scheduler.Task
+	ownerScoped := false
+	if !includeAll && principal != nil {
+		if lister, ok := s.lister.(TaskOwnershipLister); ok {
+			rows, total, err := lister.ListTasksForOwner(principal.Subject, filter, 0, limit)
+			if err == nil {
+				tasks = rows
+				ownerScoped = true
+				snapshot.truncated = total > int64(snapshot.maxNode)
+			}
+		}
+	}
+	if !ownerScoped {
+		tasks = s.lister.ListTasks(filter)
+	}
+
+	for _, task := range tasks {
 		if task == nil {
 			continue
 		}
-		if !includeAll && !canSee(principal, ownerOf(task)) {
+		if !includeAll && !ownerScoped && !canSee(principal, ownerOf(task)) {
 			continue
 		}
 		if !snapshot.add(task) {
 			break
 		}
+	}
+	// The unscoped lister fallback only scans the newest maxNode+1 global rows.
+	// If it filled that window, older rows may still belong to this caller.
+	if !includeAll && !ownerScoped && len(tasks) == limit {
+		snapshot.truncated = true
 	}
 	return snapshot
 }
@@ -116,18 +139,26 @@ func (s *APIServer) getWorkflowGraph(w http.ResponseWriter, r *http.Request) {
 			if task.IsAgent {
 				nodeType = "agentNode"
 			}
+			view := newTaskView(task)
+			dependencies := view.Dependencies[:0]
+			for _, depID := range view.Dependencies {
+				if _, visible := snapshot.byID[depID]; visible {
+					dependencies = append(dependencies, depID)
+				}
+			}
+			view.Dependencies = dependencies
 			nodes = append(nodes, graphNode{
 				ID:       task.ID,
 				Type:     nodeType,
 				Position: graphPosition{X: columnX, Y: rowY},
 				Data: graphNodeData{
 					Label: task.Type,
-					Task:  newTaskView(task),
+					Task:  view,
 					Depth: depth,
 					Cycle: cycleSet[task.ID],
 				},
 			})
-			for _, depID := range snapshot.deps[task.ID] {
+			for _, depID := range view.Dependencies {
 				animated := task.State == scheduler.StateRunning || task.State == scheduler.StateQueued
 				edges = append(edges, graphEdge{
 					ID:       "e-" + depID + "-" + task.ID,

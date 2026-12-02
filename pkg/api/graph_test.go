@@ -112,6 +112,92 @@ func TestB4CyclicGraphInStorageStillRenders(t *testing.T) {
 	}
 }
 
+func TestGraphHidesInvisibleDependencyIDs(t *testing.T) {
+	env := newTestEnv(t)
+	hiddenID := env.createTask(roleAdmin, "admin-task", "")
+	visibleID := env.createTask(roleOperator, "operator-task", "")
+
+	w := env.call(roleAdmin, http.MethodPost, "/api/v1/tasks/"+visibleID+"/dependencies",
+		`{"dependency_id":"`+hiddenID+`"}`)
+	env.expectOK(w, http.StatusOK)
+
+	w = env.call(roleOperator, http.MethodGet, "/api/v1/workflow/graph", "")
+	env.expectOK(w, http.StatusOK)
+	if strings.Contains(w.Body.String(), hiddenID) {
+		t.Fatalf("owner-scoped graph leaked an invisible dependency id %q: %s", hiddenID, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), visibleID) {
+		t.Fatalf("owner-scoped graph omitted the visible task %q: %s", visibleID, w.Body.String())
+	}
+}
+
+type ownerScopedGraphLister struct{ tasks []*scheduler.Task }
+
+func (l ownerScopedGraphLister) ListTasks(filter scheduler.TaskFilter) []*scheduler.Task {
+	rows := append([]*scheduler.Task(nil), l.tasks...)
+	if filter.Limit > 0 && len(rows) > filter.Limit {
+		rows = rows[:filter.Limit]
+	}
+	return rows
+}
+
+func (l ownerScopedGraphLister) ListTasksForOwner(owner string, filter scheduler.TaskFilter, offset, limit int) ([]*scheduler.Task, int64, error) {
+	visible := make([]*scheduler.Task, 0, len(l.tasks))
+	for _, task := range l.tasks {
+		if ownerOf(task) == owner {
+			visible = append(visible, task)
+		}
+	}
+	total := int64(len(visible))
+	if offset >= len(visible) {
+		return []*scheduler.Task{}, total, nil
+	}
+	end := min(offset+limit, len(visible))
+	return visible[offset:end], total, nil
+}
+
+func TestGraphOwnerScopedListerCapsAfterFiltering(t *testing.T) {
+	env := newTestEnv(t)
+	first := env.createTask(roleOperator, "operator-first", "")
+	second := env.createTask(roleOperator, "operator-second", "")
+	adminOne := env.createTask(roleAdmin, "admin-one", "")
+	adminTwo := env.createTask(roleAdmin, "admin-two", "")
+	env.cfg.GraphMaxNodes = 1
+	load := func(id string) *scheduler.Task {
+		task, found := env.sched.GetTask(id)
+		if !found {
+			t.Fatalf("fixture %q is missing", id)
+		}
+		return task
+	}
+	// Put other owners first in the global listing to prove the scope is applied
+	// before the graph node budget.
+	env.lister = ownerScopedGraphLister{tasks: []*scheduler.Task{
+		load(adminTwo), load(adminOne), load(second), load(first),
+	}}
+
+	w := env.call(roleOperator, http.MethodGet, "/api/v1/workflow/graph", "")
+	env.expectOK(w, http.StatusOK)
+	data := env.data(w)
+	nodes, _ := data["nodes"].([]any)
+	if len(nodes) != 1 {
+		t.Fatalf("graph node budget: want 1 visible operator task, got %d: %s", len(nodes), w.Body.String())
+	}
+	node, _ := nodes[0].(map[string]any)
+	if node["id"] != second {
+		t.Errorf("newest visible task: want %q, got %v", second, node["id"])
+	}
+	meta, _ := data["meta"].(map[string]any)
+	if meta["truncated"] != true {
+		t.Errorf("graph should report truncation when another visible task exists: %s", w.Body.String())
+	}
+	for _, hiddenID := range []string{first, adminOne, adminTwo} {
+		if strings.Contains(w.Body.String(), hiddenID) {
+			t.Errorf("graph included a task outside the returned owner-scoped page (%q): %s", hiddenID, w.Body.String())
+		}
+	}
+}
+
 // TestGraphSnapshotIsIterative exercises the traversal directly: no input may
 // exhaust the stack. The dependency depth here is far beyond what a recursive
 // implementation survives comfortably.

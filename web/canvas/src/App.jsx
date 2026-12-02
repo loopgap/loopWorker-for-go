@@ -14,6 +14,7 @@ import MeshBackground from './MeshBackground';
 import WasmNode from './WasmNode';
 import AgentNode from './AgentNode';
 import SkillNode from './SkillNode';
+import TaskBoard from './TaskBoard';
 import { getToken, setToken, apiFetch, sseFetch, ApiError } from './api';
 
 const nodeTypes = {
@@ -103,6 +104,11 @@ function Canvas() {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
   const [selectedNode, setSelectedNode] = useState(null);
+  const [activeView, setActiveView] = useState(() =>
+    new URLSearchParams(window.location.search).get('view') === 'graph' ? 'graph' : 'board'
+  );
+  const [taskScope, setTaskScope] = useState('own_tasks');
+  const [graphMeta, setGraphMeta] = useState({});
 
   // Derived once, here: the API speaks lower-case JSON keys and tags every
   // payload with its encoding, so the detail panel never guesses either.
@@ -138,6 +144,8 @@ function Canvas() {
         if (resData.success && resData.data) {
           setNodes(resData.data.nodes || []);
           setEdges(resData.data.edges || []);
+          setTaskScope(resData.data.meta?.scope || 'own_tasks');
+          setGraphMeta(resData.data.meta || {});
         }
       })
       .catch((e) => {
@@ -292,6 +300,14 @@ function Canvas() {
       .catch((e) => setError(e.message));
   };
 
+  const changeView = (view) => {
+    setActiveView(view);
+    const url = new URL(window.location.href);
+    if (view === 'board') url.searchParams.delete('view');
+    else url.searchParams.set('view', view);
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  };
+
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
       <MeshBackground />
@@ -324,13 +340,18 @@ function Canvas() {
           </div>
           <div>
             <h1 style={{ fontSize: '18px', margin: 0, fontWeight: 700, letterSpacing: '-0.5px', color: '#f8fafc', textShadow: '0 2px 4px rgba(0,0,0,0.5)' }}>
-              LoopWorker Canvas
+              LoopWorker
             </h1>
-            <span style={{ fontSize: '10px', color: '#94a3b8', display: 'block' }}>V6 Agentic Orchestration Engine</span>
+            <span style={{ fontSize: '10px', color: '#94a3b8', display: 'block' }}>Shared task workspace</span>
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: '12px' }}>
+        <nav className="canvas-view-switch" role="group" aria-label="Workspace view">
+          <button type="button" aria-pressed={activeView === 'board'} onClick={() => changeView('board')}>Board</button>
+          <button type="button" aria-pressed={activeView === 'graph'} onClick={() => changeView('graph')}>Graph</button>
+        </nav>
+
+        {activeView === 'graph' && <div style={{ display: 'flex', gap: '12px' }}>
           <button onClick={fetchGraph} className="glass-card" style={{
             padding: '8px 14px',
             color: '#fff',
@@ -359,14 +380,29 @@ function Canvas() {
             boxShadow: '0 4px 15px rgba(139, 92, 246, 0.3)'
           }}>
             <Layers className="w-4 h-4" style={{ width: '14px', height: '14px' }} />
-            New Node
+            New task
           </button>
-        </div>
+        </div>}
       </header>
 
-      <ErrorBanner message={error} />
+      {activeView === 'graph' && <ErrorBanner message={error} />}
 
-      {/* React Flow Editor */}
+      {activeView === 'board' ? (
+        <div className="task-board-shell">
+          <TaskBoard
+            tasks={nodes.map((node) => node.data?.task).filter(Boolean)}
+            scope={taskScope}
+            truncated={graphMeta.truncated}
+            maxNodes={graphMeta.max_nodes}
+            loading={isLoading}
+            error={error}
+            onRefresh={fetchGraph}
+            onCreateTask={() => setIsCreating(true)}
+            onSelectTask={setSelectedNode}
+          />
+        </div>
+      ) : (
+      /* React Flow Editor */
       <div style={{ width: '100%', height: '100%', zIndex: 1 }}>
         <ReactFlow
           nodes={nodes}
@@ -403,6 +439,7 @@ function Canvas() {
           />
         </ReactFlow>
       </div>
+      )}
 
       {/* Slide Sidebar: Task Details */}
       {selectedNode && (
@@ -411,7 +448,8 @@ function Canvas() {
           top: '90px',
           right: '20px',
           bottom: '20px',
-          width: '380px',
+          width: 'min(430px, calc(100% - 40px))',
+          boxSizing: 'border-box',
           zIndex: 10,
           padding: '24px',
           overflowY: 'auto',
@@ -497,6 +535,9 @@ function Canvas() {
           left: 0,
           width: '100%',
           height: '100%',
+          boxSizing: 'border-box',
+          padding: '16px',
+          overflowY: 'auto',
           background: 'rgba(0, 0, 0, 0.6)',
           backdropFilter: 'blur(6px)',
           zIndex: 20,
@@ -505,7 +546,10 @@ function Canvas() {
           justifyContent: 'center'
         }}>
           <div className="glass-panel" style={{
-            width: '450px',
+            width: 'min(512px, 100%)',
+            maxHeight: '100%',
+            boxSizing: 'border-box',
+            overflowY: 'auto',
             padding: '30px',
             border: '1px solid rgba(255, 255, 255, 0.08)',
             textAlign: 'left'

@@ -34,11 +34,11 @@ const task = (overrides = {}) => ({
   ...overrides,
 })
 
-const graphResponse = (tasks = [task()]) => ({
+const graphResponse = (tasks = [task()], meta = {}) => ({
   success: true,
   data: {
     edges: [],
-    meta: { nodes: tasks.length, edges: 0, max_nodes: 5000, truncated: false, scope: 'all' },
+    meta: { nodes: tasks.length, edges: 0, max_nodes: 5000, truncated: false, scope: 'own_tasks', ...meta },
     nodes: tasks.map((t) => ({
       id: t.id,
       type: 'wasmNode',
@@ -72,7 +72,7 @@ function liveStream() {
 let live
 let currentTasks
 
-function stubServer({ graphStatus = 200, tasks, createStatus = 201, createMessage = '' } = {}) {
+function stubServer({ graphStatus = 200, tasks, meta, createStatus = 201, createMessage = '' } = {}) {
   if (tasks) currentTasks = tasks
   const spy = vi.fn(async (url, opts = {}) => {
     if (url === LIVE_PATH) return new Response(live.stream, { status: 200 })
@@ -93,7 +93,7 @@ function stubServer({ graphStatus = 200, tasks, createStatus = 201, createMessag
       })
     }
     if (url === GRAPH_PATH) {
-      return new Response(JSON.stringify(graphResponse(currentTasks)), {
+      return new Response(JSON.stringify(graphResponse(currentTasks, meta)), {
         status: graphStatus,
         headers: { 'Content-Type': 'application/json' },
       })
@@ -224,7 +224,61 @@ describe('boot', () => {
   })
 })
 
-describe('creating a node', () => {
+describe('shared task board', () => {
+  it('groups tasks by lifecycle state and keeps the credential scope visible', async () => {
+    stubServer({
+      tasks: [
+        task({ id: 'task-running', state: 'running' }),
+        task({ id: 'task-failed', type: 'audit', state: 'dead_letter' }),
+      ],
+    })
+    render(<App />)
+
+    await screen.findByText('task-running')
+    expect(screen.getByText('RUNNING')).toBeTruthy()
+    expect(screen.getByText('DEAD LETTER')).toBeTruthy()
+    expect(screen.getByText('My tasks')).toBeTruthy()
+    expect(screen.getByText(/sharing the link does not grant access/i)).toBeTruthy()
+  })
+
+  it('filters task cards by their lane', async () => {
+    stubServer({
+      tasks: [
+        task({ id: 'task-running', state: 'running' }),
+        task({ id: 'task-failed', type: 'audit', state: 'failed' }),
+      ],
+    })
+    render(<App />)
+    await screen.findByText('task-running')
+
+    const attentionFilter = screen.getByRole('button', { name: 'Needs attention' })
+    fireEvent.click(attentionFilter)
+    expect(attentionFilter.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'All' }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByText('task-failed')).toBeTruthy()
+    expect(screen.queryByText('task-running')).toBeNull()
+  })
+
+  it('reports when the API truncated the task list', async () => {
+    stubServer({ meta: { truncated: true, max_nodes: 2 } })
+    render(<App />)
+
+    await screen.findByText(/Showing a limited task list \(up to 2 tasks\)/i)
+  })
+
+  it('opens a deep link directly in the task graph', async () => {
+    window.history.replaceState({}, '', '/?view=graph')
+    stubServer()
+    render(<App />)
+    await screen.findByText('hello')
+
+    expect(screen.getByRole('button', { name: 'Graph' }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }))
+    expect(window.location.search).toBe('')
+  })
+})
+
+describe('creating a task from the board', () => {
   it('posts input_text verbatim, not base64 of it', async () => {
     // The one action this GUI exists for, and the one nothing tested. The
     // payload used to carry btoa(userInput) with no input_encoding, so the
@@ -236,7 +290,7 @@ describe('creating a node', () => {
     render(<App />)
     await screen.findByText('hello')
 
-    fireEvent.click(screen.getByText('New Node'))
+    fireEvent.click(screen.getByText('New task'))
     fireEvent.change(screen.getByDisplayValue('http://localhost:8080/'), {
       target: { value: 'https://example.test/hook' },
     })
@@ -261,7 +315,7 @@ describe('creating a node', () => {
     await screen.findByText('hello')
     const before = graphFetches(spy)
 
-    fireEvent.click(screen.getByText('New Node'))
+    fireEvent.click(screen.getByText('New task'))
     fireEvent.click(screen.getByText('Deploy Node'))
 
     await waitFor(() => expect(graphFetches(spy)).toBeGreaterThan(before))
@@ -280,7 +334,7 @@ describe('creating a node', () => {
     render(<App />)
     await screen.findByText('hello')
 
-    fireEvent.click(screen.getByText('New Node'))
+    fireEvent.click(screen.getByText('New task'))
     fireEvent.click(screen.getByText('Deploy Node'))
 
     await screen.findByText(/not executable/i)
@@ -312,7 +366,7 @@ describe('node cards', () => {
     fireEvent.click(screen.getByText('hello'))
 
     await screen.findByText('Task Details')
-    expect(screen.getByText(/probe-marker-12345/)).toBeTruthy()
+    expect(screen.getAllByText(/probe-marker-12345/).length).toBeGreaterThan(0)
   })
 
   it('decodes a base64 payload when the server says so', async () => {
