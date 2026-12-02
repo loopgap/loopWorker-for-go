@@ -187,6 +187,10 @@ func publicNoCredentials(t *testing.T) *config.Config {
 // on defaults — so the doctor's config_source line is where the operator finds
 // out where it looked.
 func TestDoctorNamesWhereItLookedForAConfigFile(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots a real server and polls (10s deadline); run without -short")
+	}
+
 	clearConfigEnv(t)
 	t.Setenv("LOOPWORKER_CONFIG", "")
 	empty := t.TempDir()

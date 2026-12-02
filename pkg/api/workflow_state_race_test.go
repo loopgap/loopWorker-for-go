@@ -26,6 +26,10 @@ var errBoom = errors.New("boom")
 // this reported three races (handlers_system.go:163/164/205 against
 // workflow.go:277/342/344) within six executions.
 func TestWorkflowStatusEndpointDoesNotRaceWithExecution(t *testing.T) {
+	if testing.Short() {
+		t.Skip("concurrent-execution poll (5s deadline, ~10x slower under -race); run without -short")
+	}
+
 	env := newTestEnv(t)
 
 	reachedStep := make(chan struct{}, 1)

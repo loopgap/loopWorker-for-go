@@ -1,0 +1,37 @@
+#!/bin/sh
+# Auto-DCO: append the Signed-off-by trailer when it is missing.
+#
+# This removes the manual `git commit -s` ceremony: every commit becomes DCO
+# clean without anyone having to remember the flag. The trailer is appended
+# only for plain commit paths (-m, -F, template, squash); merge commits carry
+# their own message. Existing trailers are never touched.
+#
+# Escape hatch: `git commit --no-verify` skips all hooks, including this one.
+
+FILE="$1"
+SOURCE="$2"
+
+[ -z "$FILE" ] && exit 0
+case "$SOURCE" in
+    merge|commit) exit 0 ;; # merge commits / amends keep their own message
+esac
+
+# Nothing to do when a sign-off is already present.
+if grep -qi '^Signed-off-by:.' "$FILE" 2>/dev/null; then
+    exit 0
+fi
+
+GIT_NAME=$(git config user.name || true)
+GIT_EMAIL=$(git config user.email || true)
+if [ -z "$GIT_NAME" ] || [ -z "$GIT_EMAIL" ]; then
+    echo "prepare-commit-msg: user.name/user.email unset — cannot auto-sign (DCO)" >&2
+    exit 0
+fi
+
+git interpret-trailers --in-place \
+    --if-exists doNothing \
+    --trailer "Signed-off-by: $GIT_NAME <$GIT_EMAIL>" "$FILE" >/dev/null 2>&1 || {
+    # Fallback for very old git without interpret-trailers: plain append.
+    printf '\nSigned-off-by: %s <%s>\n' "$GIT_NAME" "$GIT_EMAIL" >>"$FILE"
+}
+exit 0

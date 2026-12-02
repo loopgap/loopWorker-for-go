@@ -1,0 +1,56 @@
+name: Dependabot automerge
+
+# Routine dependency bumps merge themselves once CI is green. This consumes the
+# `automerge-candidate` label that dependabot.yml already sets instead of
+# leaving it aspirational, and removes the daily human click on merge buttons.
+#
+# Still a human's call (by design, see .github/dependabot.yml):
+#   - MAJOR updates (the `go-major` group) — behavior risk a robot cannot judge
+#   - docker base images — the builder tag must move together with go.mod, and
+#     relcheck fails the release pipeline if they drift
+#   - anything where CI is red
+#
+# Requires the one-time repo setting "Allow auto-merge"
+# (Settings → General → Pull Requests). Without it, `gh pr merge --auto` fails
+# and the PR stays for a human — this workflow never force-merges anything.
+
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    name: Auto-merge routine dependency bumps
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.repository == 'loopgap/loopWorker-for-go'
+    steps:
+      - name: Fetch dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Auto-merge minor/patch updates (CI must be green first)
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
+        run: |
+          if [ "$ECOSYSTEM" = "docker" ]; then
+            echo "docker base image — needs a human (builder tag must match go.mod)"
+            exit 0
+          fi
+          case "$UPDATE_TYPE" in
+            version-update:semver-minor|version-update:semver-patch)
+              echo "routine $UPDATE_TYPE bump — enabling auto-merge (squash)"
+              gh pr merge --auto --squash "$PR_URL"
+              ;;
+            *)
+              echo "update type '$UPDATE_TYPE' (major or grouped) — leaving for human review"
+              ;;
+          esac

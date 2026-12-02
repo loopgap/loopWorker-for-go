@@ -95,6 +95,10 @@ func TestEventStoreObserverCallChain(t *testing.T) {
 }
 
 func TestTaskExecutionEventFlow(t *testing.T) {
+	if testing.Short() {
+		t.Skip("long-polling integration test (5s deadline); run without -short")
+	}
+
 	bus := event.NewEventBus(nil)
 	defer bus.Close()
 

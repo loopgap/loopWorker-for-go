@@ -7,7 +7,7 @@ stuck here.
 
 ## What you need
 
-- Go 1.26.6 or newer (the `go` line in `go.mod`; older toolchains refuse to build),
+- Go 1.27.3 or newer (the `go` line in `go.mod`; older toolchains refuse to build),
   or a released archive from the GitHub releases page.
 - A plugin folder. LoopWorker runs WebAssembly plugins; it has no built-in task
   implementations. Section 2 installs the demo plugin that ships with a release,
@@ -252,13 +252,23 @@ Two things the package leaves to you, and both are visible in `doctor`:
 ## Development
 
 ```bash
-make test          # unit and integration tests
+make test          # unit and integration tests (full tier, CI parity)
+make test-short    # fast tier: long-polling integration tests skipped
 make test-race     # the same under the race detector
 make fmt           # gofmt -w
+make fix           # auto-fix gofmt + lint findings, then verify
 make lint          # golangci-lint
 make coverage-gate # refuses to go green below the threshold
 make boot-smoke    # end-to-end: real binary, real plugin, task to completion
+make canvas-sync   # rebuild web/canvas and sync the embedded pkg/api/dist
 ```
+
+The bundled git hooks are optional. Run `make hooks` (or
+`pwsh .release/build.ps1 -Task hooks` on Windows) to enable DCO sign-off,
+staged-file formatting checks, and the pre-push fast tier. This explicit task
+changes `core.hooksPath`; ordinary build and test commands do not modify Git
+configuration. `git commit --no-verify` / `git push --no-verify` skips hooks;
+CI still runs the full gate either way.
 
 `make boot-smoke` is the check worth running before you believe anything works:
 it builds a plugin, starts the server on a free port, asserts anonymous writes

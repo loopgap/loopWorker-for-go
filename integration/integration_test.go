@@ -22,6 +22,10 @@ import (
 )
 
 func TestFullPlatformIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("long-polling integration test (5s deadline); run without -short")
+	}
+
 	bus := event.NewEventBus(nil)
 	defer bus.Close()
 
@@ -230,6 +234,10 @@ func TestSelfHealIntegration(t *testing.T) {
 }
 
 func TestConcurrentTaskExecution(t *testing.T) {
+	if testing.Short() {
+		t.Skip("long-polling integration test (60s deadline, ~10x slower under -race); run without -short")
+	}
+
 	bus := event.NewEventBus(nil)
 	defer bus.Close()
 
@@ -345,6 +353,10 @@ func TestCircuitBreakerIntegration(t *testing.T) {
 }
 
 func TestFullCallChainWithCircuitBreaker(t *testing.T) {
+	if testing.Short() {
+		t.Skip("long-polling integration test (5s deadline); run without -short")
+	}
+
 	bus := event.NewEventBus(nil)
 	defer bus.Close()
 

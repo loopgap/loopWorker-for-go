@@ -99,6 +99,10 @@ func TestFlagsMapToConfigKeys(t *testing.T) {
 }
 
 func TestLoadConfigFlagBeatsEnvBeatsFile(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the real binary and polls (20s deadline); run without -short")
+	}
+
 	base := isolate(t)
 	path := filepath.Join(base, "config.yaml")
 	if err := os.WriteFile(path, []byte("server:\n  port: 8000\nlogging:\n  level: warn\n"), 0o644); err != nil {

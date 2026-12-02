@@ -22,6 +22,9 @@ Makefile        text
 # Shell scripts
 *.rs    text
 
+# Git hooks (extensionless; LF required — they run under sh)
+.githooks/*     text eol=lf
+
 # Binary files (never touch)
 *.png   binary
 *.jpg   binary

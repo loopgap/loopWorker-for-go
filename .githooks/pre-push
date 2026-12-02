@@ -1,0 +1,22 @@
+#!/bin/sh
+# Pre-push: the fast tier of the gate.
+#
+# Runs build + vet + the -short test tier so a broken push is caught locally in
+# minutes instead of by a failed CI round-trip. The FULL gate (race, coverage,
+# lint, vuln) still runs in CI — this hook is deliberately not it.
+#
+# Escape hatch: `git push --no-verify` (CI remains the source of truth).
+
+set -e
+
+echo "pre-push: go build ./..."
+go build ./...
+
+echo "pre-push: go vet ./..."
+go vet ./...
+
+echo "pre-push: go test -short -count=1 ./... (long-polling integration tests skipped)"
+go test -short -count=1 ./...
+
+echo "pre-push: fast tier passed"
+exit 0

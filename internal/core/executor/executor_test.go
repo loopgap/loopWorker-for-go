@@ -275,6 +275,10 @@ func TestWorkerState(t *testing.T) {
 }
 
 func TestMultiWorkerConcurrentExecution(t *testing.T) {
+	if testing.Short() {
+		t.Skip("concurrent-execution poll (5s deadline, ~10x slower under -race); run without -short")
+	}
+
 	bus := event.NewEventBus(nil)
 	defer bus.Close()
 	s := scheduler.NewScheduler(bus)
@@ -391,6 +395,10 @@ func TestWorkerEvents(t *testing.T) {
 }
 
 func TestExecuteAgentTask(t *testing.T) {
+	if testing.Short() {
+		t.Skip("agent-execution poll (5s deadline, ~10x slower under -race); run without -short")
+	}
+
 	mockResponse := `{"choices": [{"message": {"role": "assistant", "content": "{\"summary\": \"Task 1 completed successfully\"}"}}], "usage": {}}`
 
 	var receivedBody string

@@ -281,6 +281,10 @@ func TestStartFailsOnBusyPort(t *testing.T) {
 // started by Server.Start: a task queued through the scheduler alone gets picked
 // up, dispatched and failed by the missing plugin, instead of sitting queued.
 func TestQueuePumpRunsQueuedTasks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots a real server and polls (20s deadline); run without -short")
+	}
+
 	cfg := testConfig(t)
 	cfg.Workers.Count = 1
 	srv := newTestServer(t, cfg)
@@ -786,6 +790,10 @@ func TestHealthHandlerHTTPIsHonest(t *testing.T) {
 }
 
 func TestVersionStringAndDiagnosticsRuntime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots a real server and polls (5s deadline); run without -short")
+	}
+
 	srv := newTestServer(t, testConfig(t))
 	d := srv.Diagnostics()
 	if d.Runtime == nil {

@@ -56,8 +56,8 @@ SHIPPED_PKGS ?= ./cmd/loopworker,./cmd/loopctl
 BIN_FILES := $(foreach b,$(BINARIES),bin/$(b)$(EXE))
 
 .PHONY: all build build-product build-current build-linux build-windows build-darwin \
-	build-all test test-race cover coverage-gate fmt fmt-check lint vet vuln check \
-	tools-check clean boot-smoke docker docker-smoke run version \
+	build-all test test-short fast test-race cover coverage-gate fmt fmt-check lint vet vuln check \
+	tools-check hooks fix canvas-sync clean boot-smoke docker docker-smoke run version \
 	release-snapshot help
 
 all: build
@@ -96,9 +96,21 @@ _cross:
 
 build-all: build-linux build-windows build-darwin
 
-## test: unit + integration tests
+## test: unit + integration tests (the full tier CI runs)
 test:
 	$(GO) test -count=1 ./...
+
+## test-short: fast tier — everything except the long-polling integration tests.
+## This is what the pre-push git hook runs; full tier stays in CI.
+test-short:
+	$(GO) test -short -count=1 ./...
+
+## fast: the whole pre-push tier in one command — build + vet + test-short
+## (identical to what .githooks/pre-push runs; Windows: build.ps1 -Task fast)
+fast:
+	$(GO) build ./...
+	$(GO) vet ./...
+	$(GO) test -short -count=1 ./...
 
 ## test-race: race detector over ALL packages (pkg/server has a known race)
 test-race:
@@ -109,7 +121,7 @@ cover:
 	CGO_ENABLED=1 $(GO) test -count=1 -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
 	$(GO) tool cover -func=coverage.out | tail -1
 
-## coverage-gate: fail if total coverage < $(COVERAGE_MIN)% (CI enforces 80)
+## coverage-gate: enforce total and shipped-package coverage floors (same as CI)
 coverage-gate: cover
 	cd .release/tools && $(GO) run ./covergate -file ../../coverage.out -min $(COVERAGE_MIN)
 	cd .release/tools && $(GO) run ./covergate -file ../../coverage.out -pkg "$(SHIPPED_PKGS)" -pkg-min $(COVERAGE_PKG_MIN)
@@ -140,7 +152,7 @@ lint: tools-check
 
 tools-check:
 ifeq ($(GOLANGCI),)
-	$(error golangci-lint not in PATH — install: go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8, or rely on CI job `quality`)
+	$(error golangci-lint not in PATH — install: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.9.0, or rely on CI job `quality`)
 endif
 
 ## vuln: govulncheck against the official Go vulnerability database
@@ -152,6 +164,47 @@ endif
 
 ## check: the whole pre-push gate (same steps CI runs)
 check: fmt-check vet lint test-race coverage-gate vuln
+
+## hooks: enable the bundled git hooks (.githooks/): prepare-commit-msg adds
+## the DCO Signed-off-by trailer automatically, pre-commit runs gofmt/oxlint,
+## pre-push runs the fast tier (build + vet + test -short).
+## Explicit and idempotent; regular build/test commands never edit Git config.
+hooks:
+	@cur=$$(git config --get core.hooksPath 2>/dev/null || true); \
+	if [ "$$cur" != ".githooks" ]; then \
+		git config core.hooksPath .githooks && \
+		echo "hooks: enabled (.githooks) — auto sign-off + fast gates are now automatic"; \
+	fi
+
+## fix: auto-fix what can be auto-fixed, then verify. Findings that survive
+## this need a human decision — everything else heals itself.
+fix: tools-check
+	gofmt -l -w .
+	$(GOLANGCI) run --fix ./...
+	@if [ -d web/canvas/node_modules ]; then \
+		cd web/canvas && npx oxlint --fix; \
+	else \
+		echo "canvas: node_modules missing — skipping oxlint --fix"; \
+	fi
+	@echo "fix: done — verify with 'make fmt-check'"
+
+## canvas-sync: rebuild the canvas and sync it into the embedded UI in one
+## command (replaces the manual build/copy/clean/diff ceremony). Copy-first,
+## delete-second: emptying pkg/api/dist first would break a concurrent
+## `//go:embed all:dist` compile.
+canvas-sync:
+	cd web/canvas && npm ci
+	cd web/canvas && npm test
+	cd web/canvas && npm run build
+	cp -r web/canvas/dist/. pkg/api/dist/
+	@find pkg/api/dist -type f | while IFS= read -r file; do \
+		rel=$${file#pkg/api/dist/}; \
+		[ -f "web/canvas/dist/$$rel" ] || rm -f "$$file"; \
+	done
+	@find pkg/api/dist -mindepth 1 -depth -type d -empty -delete
+	diff -r web/canvas/dist pkg/api/dist
+	$(GO) build ./...
+	@echo "canvas-sync: pkg/api/dist matches web/canvas/dist"
 
 ## release-snapshot: verify the release pipeline end to end without publishing
 release-snapshot:

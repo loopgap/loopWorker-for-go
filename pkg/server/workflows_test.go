@@ -237,6 +237,10 @@ steps:
 // driving Execute() here as well would be a second concurrent run of the same
 // workflow - which the engine refuses on purpose.
 func TestDefinitionFileExecutesOverHTTP(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots a real server and polls (15s deadline); run without -short")
+	}
+
 	cfg := testConfig(t)
 	writeWorkflowFile(t, cfg, "runnable.json", `{
 	  "id": "runnable",

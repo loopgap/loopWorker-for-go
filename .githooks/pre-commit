@@ -1,0 +1,36 @@
+#!/bin/sh
+# Pre-commit: fast formatting gate only (<10s).
+#
+# Full lint/vet/tests are NOT here — they run in the pre-push hook and in CI.
+# This hook only catches what a `git commit` is about to make expensive for
+# someone else: unformatted Go and broken canvas lint.
+#
+# Escape hatch: `git commit --no-verify`.
+
+# 1. gofmt on staged Go files only.
+STAGED_GO=$(git diff --cached --name-only --diff-filter=ACM -- '*.go')
+if [ -n "$STAGED_GO" ]; then
+    BAD=""
+    for f in $STAGED_GO; do
+        [ -f "$f" ] || continue
+        if [ -n "$(gofmt -l "$f")" ]; then
+            BAD="$BAD $f"
+        fi
+    done
+    if [ -n "$BAD" ]; then
+        echo "pre-commit: unformatted Go files (run 'make fmt' and re-add):" >&2
+        echo "$BAD" | tr ' ' '\n' | sed 's/^/  /' >&2
+        exit 1
+    fi
+fi
+
+# 2. oxlint when canvas sources are staged (skipped silently without node_modules).
+STAGED_CANVAS=$(git diff --cached --name-only --diff-filter=ACM -- 'web/canvas/*')
+if [ -n "$STAGED_CANVAS" ] && [ -d web/canvas/node_modules ]; then
+    if ! (cd web/canvas && npx oxlint >/dev/null); then
+        echo "pre-commit: oxlint failed on staged canvas changes (run 'cd web/canvas && npx oxlint')" >&2
+        exit 1
+    fi
+fi
+
+exit 0

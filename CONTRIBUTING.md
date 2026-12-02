@@ -43,9 +43,15 @@ one-time mechanical import, and a maintainer must record it in the PR.
    `CHANGELOG.md` and the docs in the same commit.
 3. Run the full gate locally (see "Development Setup"): `make check` on
    Linux/macOS/Git Bash, or `pwsh .release/build.ps1 -Task all` on Windows.
-4. Commit using [Conventional Commits](https://www.conventionalcommits.org/)
-   with `-s`; keep each commit buildable.
-5. Push and open a pull request. CI must be green; do not merge red.
+   Git hooks are optional; enable them explicitly with `make hooks` or
+   `pwsh .release/build.ps1 -Task hooks`.
+4. Commit using [Conventional Commits](https://www.conventionalcommits.org/);
+   keep each commit buildable. The `prepare-commit-msg` hook appends the
+   `Signed-off-by` trailer automatically, so `-s` is only needed when committing
+   with hooks disabled.
+5. Push and open a pull request. The pre-push hook runs build + vet +
+   `go test -short` first (escape: `git push --no-verify`); CI must be green;
+   do not merge red.
 
 ### Commit message format
 
@@ -67,7 +73,7 @@ Types: `feat` `fix` `docs` `style` `refactor` `test` `chore` `build` `ci` `rever
 
 ### Prerequisites
 
-* **Go, exactly the version in `go.mod`** (`go 1.26.6`). CI derives its
+* **Go, exactly the version in `go.mod`** (`go 1.27.3`). CI derives its
   toolchain from go.mod (`go-version-file: go.mod`) and `relcheck` fails if the
   Dockerfile or any workflow disagrees — do not hardcode a Go version anywhere.
 * Node >= 24 and npm, **only** if you touch `web/canvas`. Everything else in this
@@ -77,28 +83,59 @@ Types: `feat` `fix` `docs` `style` `refactor` `test` `chore` `build` `ci` `rever
 * Optional, needed to run the whole gate locally:
   `golangci-lint` v2.9.0, `govulncheck` v1.8.0, `goreleaser` v2.9.0, Docker.
   CI installs these pinned; nothing is required just to build the binary.
+* **Network-restricted environments (firewall/VPN)**: point the toolchains at
+  domestic mirrors once, and no day-to-day command needs to cross the firewall:
+  ```bash
+  go env -w GOPROXY=https://goproxy.cn,direct   # module downloads + proxied checksum DB
+  npm config set registry https://registry.npmmirror.com   # canvas deps
+  ```
+  `govulncheck` is the one local check that still queries vuln.go.dev directly;
+  run it when on VPN. `git push`/`git fetch` to GitHub likewise stay on your
+  own network setup.
 
 ### Linux / macOS / Git Bash
 
 ```bash
 make build            # bin/<name>[.exe] for the host platform
-make test             # go test ./...
+make test             # go test ./... (full tier, CI parity)
+make test-short       # fast tier: long-polling integration tests skipped
 make test-race        # go test -race ./...  (ALL packages)
 make lint             # golangci-lint run (go vet alone is NOT lint)
 make fmt-check        # blocking gofmt gate
+make fix              # auto-fix gofmt + lint findings, then verify
 make coverage-gate    # asserts >= 80% with -coverpkg=./...
 make vuln             # govulncheck
 make check            # fmt-check + vet + lint + test-race + coverage-gate + vuln
+make hooks            # explicitly enable the bundled git hooks
 make boot-smoke       # start the binary, require /api/v1/health 200, SIGTERM => exit 0
 make docker-smoke     # same, against the container image
+make canvas-sync      # rebuild web/canvas and sync pkg/api/dist in one command
 make release-snapshot # relcheck + goreleaser check + goreleaser snapshot build
 ```
+
+### Bundled git hooks
+
+`make hooks` or `pwsh .release/build.ps1 -Task hooks` points `core.hooksPath`
+at `.githooks/`. This is the only build-script task that changes Git config;
+builds and tests leave it alone.
+
+* `prepare-commit-msg` — appends the DCO `Signed-off-by` trailer when missing.
+* `pre-commit` — gofmt on staged Go files (+ oxlint for staged canvas files).
+* `pre-push` — build + vet + `go test -short` (the fast tier).
+
+They remove the "remember to run it yourself" steps; the full gate still runs
+in CI. `git commit --no-verify` / `git push --no-verify` skips them.
 
 ### Windows (PowerShell — there is no bash or make requirement)
 
 ```powershell
 pwsh .release/build.ps1 -Task build          # writes bin\loopworker.exe
-pwsh .release/build.ps1 -Task all            # fmt, vet, lint, build, test, race, coverage gate
+pwsh .release/build.ps1 -Task hooks          # explicitly enable the bundled git hooks
+pwsh .release/build.ps1 -Task test-short     # fast tier: long-polling integration tests skipped
+pwsh .release/build.ps1 -Task fast           # build + vet + test-short (pre-push parity)
+pwsh .release/build.ps1 -Task fix            # auto-fix gofmt + golangci-lint + oxlint findings
+pwsh .release/build.ps1 -Task canvas-sync    # rebuild web/canvas and sync pkg/api/dist in one command
+pwsh .release/build.ps1 -Task all            # fmt, vet, lint, build, test, race, coverage gate, smoke
 pwsh .release/build.ps1 -Task smoke          # boots the .exe, checks /api/v1/health, Ctrl+Break => graceful exit
 pwsh .release/build.ps1 -Task release -AllClis
 ```
@@ -198,23 +235,16 @@ toolchain and CI needs no frontend build. Rebuild it only when you change
 anything under `web/canvas/src`.
 
 ```bash
-cd web/canvas
-npm ci
-npm test               # run them before you build
-npm run build
-cd ../..
-mkdir -p pkg/api/dist && cp -r web/canvas/dist/. pkg/api/dist/
-diff -r web/canvas/dist pkg/api/dist    # must be empty
-ls pkg/api/dist/assets/index-*.js pkg/api/dist/assets/index-*.css   # one of each; delete leftovers
-rm -rf web/canvas/node_modules web/canvas/dist
-go build ./... && go test ./pkg/api/
+make canvas-sync   # npm ci + test + build, copy into pkg/api/dist, prune stale
+                   # hashed assets, verify with diff -r, then go build ./...
 ```
 
-Clear out the stale hashed assets after the new ones are in place. The embed
-directive takes every file in the directory, so a stale `index-<hash>.js` left
-behind by a previous build is embedded into the binary and shipped to
-customers. Copy first and delete second - emptying the directory first breaks
-`//go:embed all:dist` for anything compiling concurrently.
+The target keeps the two ordering rules the manual procedure used to spell out:
+copy first and delete second (emptying the directory first breaks
+`//go:embed all:dist` for anything compiling concurrently), and prune stale
+hashed assets after the new ones are in place — a leftover `index-<hash>.js`
+from a previous build would otherwise be embedded into the binary and shipped
+to customers.
 
 ## Keeping the tree clean
 

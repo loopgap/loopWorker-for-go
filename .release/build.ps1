@@ -1,14 +1,15 @@
 <#
 .SYNOPSIS
   Windows-native build/verify script for LoopWorker. No bash, no GNU coreutils,
-  no make required — this is the path a Windows customer (or CI on
+  no make required -- this is the path a Windows customer (or CI on
   windows-latest) uses. It is the PowerShell equivalent of the Makefile and,
   critically, it writes `bin\loopworker.exe` (the Makefile previously produced a
   suffix-less `bin\loopworker` on Windows, which cmd/PowerShell cannot execute).
 
 .DESCRIPTION
-  Tasks: build | test | race | fmt | cover | gate | vet | lint | vuln | smoke |
-         docker | release | clean | all
+  Tasks: build | test | test-short | fast | race | fmt | cover | gate | vet |
+         lint | vuln | smoke | docker | release | clean | all | hooks | fix |
+         canvas-sync | version
   Tool availability is probed, never assumed: if golangci-lint / govulncheck /
   goreleaser / docker are missing the task reports SKIP (exit code stays 0) for
   optional tools, and FAILS for required ones (go, git).
@@ -19,8 +20,8 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('build','test','race','fmt','vet','lint','vuln','cover','gate',
-                 'smoke','docker','release','clean','all','version')]
+    [ValidateSet('build','test','test-short','fast','race','fmt','vet','lint','vuln','cover','gate',
+                 'smoke','docker','release','clean','all','hooks','fix','canvas-sync','version')]
     [string]$Task = 'build',
 
     # Only the shippable binary by default; -AllClis also builds the dev CLIs
@@ -29,6 +30,8 @@ param(
 
     [string]$Version = '',
     [string]$CoverageMin = '80',
+    [string]$CoveragePackageMin = '60',
+    [string]$ShippedPackages = './cmd/loopworker,./cmd/loopctl',
     [string]$ImageTag = 'loopworker:dev'
 )
 
@@ -51,7 +54,7 @@ function Get-Tool([string]$name) {
 
 function Require-Tool([string]$name) {
     $p = Get-Tool $name
-    if (-not $p) { throw "$name not found in PATH — install it (Go: https://go.dev/dl/)" }
+    if (-not $p) { throw "$name not found in PATH -- install it (Go: https://go.dev/dl/)" }
     return $p
 }
 
@@ -139,6 +142,17 @@ function Compare-ToolWithCi([string]$label, [string]$pinKey, [string]$exePath) {
 Read-CiToolPins
 
 # ------------------------------------------------------------------ tasks --
+# Explicit and idempotent: regular build/test commands never edit Git config.
+function Install-Hooks {
+    if (-not $gitPath) { Write-Skip 'git not found -- git hooks not installed'; return }
+    $cur = (& $gitPath config --get core.hooksPath 2>$null)
+    if ("$cur" -ne '.githooks') {
+        & $gitPath config core.hooksPath .githooks
+        if ($LASTEXITCODE -ne 0) { throw 'git config core.hooksPath failed' }
+        Write-Ok 'git hooks enabled (.githooks) -- auto sign-off + fast gates are now automatic'
+    }
+}
+
 function Do-Build {
     Write-Step "build $Version ($Module) for windows/amd64 -> bin\<name>.exe"
     if (-not (Test-Path $BinDir)) { New-Item -ItemType Directory -Path $BinDir | Out-Null }
@@ -157,6 +171,24 @@ function Do-Build {
 }
 
 function Do-Test  { Write-Step 'test'; & $go test -count=1 ./...; if ($LASTEXITCODE -ne 0) { throw 'tests failed' } }
+
+function Do-TestShort {
+    Write-Step 'test -short ./... (fast tier -- long-polling integration tests skipped)'
+    & $go test -short -count=1 ./...
+    if ($LASTEXITCODE -ne 0) { throw 'fast-tier tests failed' }
+}
+
+function Do-Fast {
+    # The pre-push hook (.githooks/pre-push) runs the same three steps directly
+    # through `go`, because this script cannot be assumed to exist on every
+    # machine that pushes.
+    Write-Step 'fast tier (pre-push parity): go build ./... + go vet ./... + go test -short ./...'
+    & $go build ./...
+    if ($LASTEXITCODE -ne 0) { throw 'go build failed' }
+    Do-Vet
+    Do-TestShort
+}
+
 function Do-Race  { Write-Step 'test -race ./... (ALL packages)'; & $go test -race -count=1 ./...; if ($LASTEXITCODE -ne 0) { throw 'race tests failed' } }
 function Do-Vet   { Write-Step 'go vet'; & $go vet ./...; if ($LASTEXITCODE -ne 0) { throw 'go vet failed' } }
 
@@ -201,6 +233,8 @@ function Do-Gate {
     try {
         & $go run ./covergate -file ../../coverage.out -min $CoverageMin
         if ($LASTEXITCODE -ne 0) { throw "coverage below ${CoverageMin}%" }
+        & $go run ./covergate -file ../../coverage.out -pkg $ShippedPackages -pkg-min $CoveragePackageMin
+        if ($LASTEXITCODE -ne 0) { throw "shipped package coverage below ${CoveragePackageMin}%" }
     } finally { Pop-Location }
 }
 
@@ -252,6 +286,73 @@ function Do-Clean {
     }
 }
 
+function Do-Fix {
+    Write-Step 'auto-fix: gofmt -w + golangci-lint run --fix + oxlint --fix'
+    $gofmt = Require-Tool 'gofmt'
+    & $gofmt -l -w .
+    if ($LASTEXITCODE -ne 0) { throw 'gofmt -w failed' }
+    $gl = Get-Tool 'golangci-lint'
+    if ($gl) {
+        Compare-ToolWithCi 'golangci-lint' 'GOLANGCI_VERSION' $gl
+        & $gl run --fix ./...
+        if ($LASTEXITCODE -ne 0) { throw 'golangci-lint --fix failed' }
+    } else { Write-Skip 'golangci-lint not installed (CI job `quality` runs it)' }
+    if (Test-Path (Join-Path $RepoRoot 'web\canvas\node_modules')) {
+        Push-Location (Join-Path $RepoRoot 'web\canvas')
+        try {
+            & npx oxlint --fix
+            if ($LASTEXITCODE -ne 0) { throw 'oxlint --fix failed' }
+        } finally { Pop-Location }
+    } else { Write-Skip 'canvas node_modules missing -- skipping oxlint --fix' }
+    Write-Ok 'fix done -- verify with: pwsh .release/build.ps1 -Task fmt'
+}
+
+function Do-CanvasSync {
+    # Same contract as the Makefile's canvas-sync: copy FIRST, delete SECOND --
+    # emptying pkg/api/dist first breaks a concurrent `//go:embed all:dist`
+    # compile -- then prune stale hashed assets and verify the trees match.
+    Write-Step 'canvas-sync: npm ci + test + build, sync into pkg/api/dist, verify'
+    $npm = Require-Tool 'npm'
+    $canvas = Join-Path $RepoRoot 'web\canvas'
+    Push-Location $canvas
+    try {
+        & $npm ci;            if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+        & $npm test;          if ($LASTEXITCODE -ne 0) { throw 'canvas tests failed' }
+        & $npm run build;     if ($LASTEXITCODE -ne 0) { throw 'canvas build failed' }
+    } finally { Pop-Location }
+
+    $src = Join-Path $canvas 'dist'
+    $dst = Join-Path $RepoRoot 'pkg\api\dist'
+    if (-not (Test-Path $src)) { throw "expected build output $src was not produced" }
+    if (-not (Test-Path $dst)) { New-Item -ItemType Directory -Path $dst | Out-Null }
+
+    Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force
+
+    $fresh = Get-ChildItem $src -Recurse -File | ForEach-Object { $_.FullName.Substring($src.Length + 1) }
+    Get-ChildItem $dst -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($dst.Length + 1)
+        if ($fresh -notcontains $rel) {
+            Remove-Item -Force $_.FullName
+            Write-Host "    pruned stale: $rel"
+        }
+    }
+
+    $hash = {
+        param($root)
+        Get-ChildItem $root -Recurse -File | Sort-Object FullName | ForEach-Object {
+            "{0}={1}" -f $_.FullName.Substring($root.Length + 1), (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+        }
+    }
+    $cmp = Compare-Object (& $hash $src) (& $hash $dst)
+    if ($cmp) {
+        $cmp | ForEach-Object { Write-Host "    differs: $($_.InputObject)" }
+        throw 'pkg/api/dist does not match web/canvas/dist after sync'
+    }
+    & $go build ./...
+    if ($LASTEXITCODE -ne 0) { throw 'go build after embed sync failed' }
+    Write-Ok 'pkg/api/dist matches web/canvas/dist and still compiles'
+}
+
 function Do-Version {
     Write-Step 'build metadata'
     [pscustomobject]@{
@@ -261,22 +362,27 @@ function Do-Version {
 }
 
 switch ($Task) {
-    'build'    { Do-Build }
-    'test'     { Do-Test }
-    'race'     { Do-Race }
-    'fmt'      { Do-Fmt }
-    'vet'      { Do-Vet }
-    'lint'     { Do-Lint }
-    'vuln'     { Do-Vuln }
-    'cover'    { Do-Cover }
-    'gate'     { Do-Gate }
-    'smoke'    { Do-Smoke }
-    'docker'   { Do-Docker }
-    'release'  { Do-Release }
-    'clean'    { Do-Clean }
-    'version'  { Do-Version }
-    'all'      { Do-Fmt; Do-Vet; Do-Lint; Do-Build; Do-Test; Do-Race; Do-Gate; Do-Smoke }
-    default    { Do-Build }
+    'build'       { Do-Build }
+    'test'        { Do-Test }
+    'test-short'  { Do-TestShort }
+    'fast'        { Do-Fast }
+    'race'        { Do-Race }
+    'fmt'         { Do-Fmt }
+    'vet'         { Do-Vet }
+    'lint'        { Do-Lint }
+    'vuln'        { Do-Vuln }
+    'cover'       { Do-Cover }
+    'gate'        { Do-Gate }
+    'smoke'       { Do-Smoke }
+    'docker'      { Do-Docker }
+    'release'     { Do-Release }
+    'clean'       { Do-Clean }
+    'hooks'       { Install-Hooks }
+    'fix'         { Do-Fix }
+    'canvas-sync' { Do-CanvasSync }
+    'version'     { Do-Version }
+    'all'         { Do-Fmt; Do-Vet; Do-Lint; Do-Build; Do-Test; Do-Race; Do-Gate; Do-Smoke }
+    default       { Do-Build }
 }
 
 Write-Host "`nTask '$Task' completed." -ForegroundColor Green
