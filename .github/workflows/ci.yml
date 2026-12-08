@@ -163,7 +163,7 @@ jobs:
         run: go vet ./...
 
       - name: golangci-lint ${{ env.GOLANGCI_VERSION }}
-        uses: golangci/golangci-lint-action@v8
+        uses: golangci/golangci-lint-action@v9
         with:
           # Prebuilt binary + result caching instead of a from-source
           # `go install` on every run (that install alone cost 2-3 minutes).
